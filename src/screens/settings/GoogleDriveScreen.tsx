@@ -55,7 +55,7 @@ export default function GoogleDriveScreen({ navigation }: any) {
     setConnecting(true);
     try {
       // URL de autorização OAuth2 do Google
-      const redirectUri = 'https://auth.expo.io/@seu-usuario/dental-app';
+      const redirectUri = 'https://appmendes.netlify.app';
       const authUrl =
         `https://accounts.google.com/o/oauth2/v2/auth` +
         `?client_id=${GOOGLE_DRIVE_CONFIG.CLIENT_ID}` +
