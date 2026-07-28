@@ -38,7 +38,7 @@ import { format } from 'date-fns';
 
 // ⚠️ PREENCHA APÓS CONFIGURAR O GOOGLE CLOUD (instruções no README)
 export const GOOGLE_DRIVE_CONFIG = {
-  CLIENT_ID: 'SEU_CLIENT_ID.apps.googleusercontent.com',
+  CLIENT_ID: '578574764012-bq7cnvvevbrpfb7uqnmee6r6nd7bgqrr.apps.googleusercontent.com',
   // Scopes necessários
   SCOPES: [
     'https://www.googleapis.com/auth/drive.file',    // Criar/editar arquivos criados pelo app
