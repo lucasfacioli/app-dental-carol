@@ -1,14 +1,13 @@
 // src/screens/settings/GoogleDriveScreen.tsx
-// Tela de configuração e autenticação do Google Drive
+// Integração Google Drive usando Google Identity Services (GIS)
+// Método correto para aplicações web
 
 import React, { useState, useEffect } from 'react';
 import {
-  View, Text, ScrollView, StyleSheet, TouchableOpacity,
-  Alert, ActivityIndicator, Linking, Image,
+  View, Text, ScrollView, StyleSheet,
+  TouchableOpacity, Alert, ActivityIndicator, Linking,
 } from 'react-native';
-import * as WebBrowser from 'expo-web-browser';
 import {
-  GOOGLE_DRIVE_CONFIG,
   setDriveAccessToken,
   getDriveAccessToken,
   getDriveStats,
@@ -16,30 +15,137 @@ import {
 } from '../../services/googleDriveService';
 import { Colors, Typography, Spacing, Radius, Shadows } from '../../theme';
 import { ScreenHeader, Button, Card } from '../../components/UI';
-import * as SecureStore from 'expo-secure-store';
 
-const STORAGE_KEY = 'google_drive_token';
+const CLIENT_ID = '578574764012-bq7cnvvevbrpfb7uqnmee6r6nd7bgqrr.apps.googleusercontent.com';
+const SCOPES = 'https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/drive.metadata.readonly';
+const TOKEN_KEY = 'gd_access_token';
+const TOKEN_EXPIRY_KEY = 'gd_token_expiry';
 
+// ========================
+// Funções de storage local (web)
+// ========================
+function saveToken(token: string, expiresIn: number) {
+  try {
+    const expiry = Date.now() + expiresIn * 1000;
+    localStorage.setItem(TOKEN_KEY, token);
+    localStorage.setItem(TOKEN_EXPIRY_KEY, String(expiry));
+    setDriveAccessToken(token);
+  } catch {}
+}
+
+function loadToken(): string | null {
+  try {
+    const token = localStorage.getItem(TOKEN_KEY);
+    const expiry = localStorage.getItem(TOKEN_EXPIRY_KEY);
+    if (token && expiry && Date.now() < parseInt(expiry)) {
+      setDriveAccessToken(token);
+      return token;
+    }
+    localStorage.removeItem(TOKEN_KEY);
+    localStorage.removeItem(TOKEN_EXPIRY_KEY);
+  } catch {}
+  return null;
+}
+
+function clearToken() {
+  try {
+    localStorage.removeItem(TOKEN_KEY);
+    localStorage.removeItem(TOKEN_EXPIRY_KEY);
+  } catch {}
+  setDriveAccessToken('');
+}
+
+// ========================
+// Iniciar fluxo OAuth via popup (Google Identity Services)
+// ========================
+function startGoogleAuth(): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const width = 500;
+    const height = 600;
+    const left = window.screenX + (window.outerWidth - width) / 2;
+    const top = window.screenY + (window.outerHeight - height) / 2;
+
+    const authUrl =
+      `https://accounts.google.com/o/oauth2/v2/auth` +
+      `?client_id=${CLIENT_ID}` +
+      `&redirect_uri=${encodeURIComponent(window.location.origin)}` +
+      `&response_type=token` +
+      `&scope=${encodeURIComponent(SCOPES)}` +
+      `&prompt=select_account`;
+
+    const popup = window.open(
+      authUrl,
+      'google_auth',
+      `width=${width},height=${height},left=${left},top=${top}`
+    );
+
+    if (!popup) {
+      reject(new Error('Popup bloqueado! Permita popups para este site nas configurações do navegador.'));
+      return;
+    }
+
+    // Polling: verifica se o popup redirecionou de volta com o token
+    const timer = setInterval(() => {
+      try {
+        if (popup.closed) {
+          clearInterval(timer);
+          reject(new Error('Login cancelado.'));
+          return;
+        }
+
+        const url = popup.location.href;
+        if (url.startsWith(window.location.origin)) {
+          clearInterval(timer);
+          popup.close();
+
+          // Extrai o token do fragmento da URL (#access_token=...)
+          const hash = popup.location.hash || url.split('#')[1] || '';
+          const params = new URLSearchParams(hash.replace('#', ''));
+          const token = params.get('access_token');
+          const expiresIn = parseInt(params.get('expires_in') || '3600');
+
+          if (token) {
+            resolve(token);
+            saveToken(token, expiresIn);
+          } else {
+            reject(new Error('Token não recebido. Tente novamente.'));
+          }
+        }
+      } catch {
+        // Ignorar erros de cross-origin enquanto o popup está no Google
+      }
+    }, 500);
+
+    // Timeout de 2 minutos
+    setTimeout(() => {
+      clearInterval(timer);
+      if (!popup.closed) popup.close();
+      reject(new Error('Tempo esgotado. Tente novamente.'));
+    }, 120000);
+  });
+}
+
+// ========================
+// TELA PRINCIPAL
+// ========================
 export default function GoogleDriveScreen({ navigation }: any) {
   const [connected, setConnected] = useState(false);
   const [loading, setLoading] = useState(true);
   const [connecting, setConnecting] = useState(false);
   const [creatingFolders, setCreatingFolders] = useState(false);
   const [stats, setStats] = useState<{ used: string; total: string; percentUsed: number } | null>(null);
-  const [rootFolderId, setRootFolderId] = useState<string | null>(null);
 
-  useEffect(() => { checkConnection(); }, []);
+  useEffect(() => {
+    checkConnection();
+  }, []);
 
   const checkConnection = async () => {
     setLoading(true);
-    try {
-      const token = await SecureStore.getItemAsync(STORAGE_KEY);
-      if (token) {
-        setDriveAccessToken(token);
-        setConnected(true);
-        loadStats();
-      }
-    } catch {}
+    const token = loadToken();
+    if (token) {
+      setConnected(true);
+      loadStats();
+    }
     setLoading(false);
   };
 
@@ -50,37 +156,15 @@ export default function GoogleDriveScreen({ navigation }: any) {
     } catch {}
   };
 
-  // Inicia o fluxo OAuth2 com Google
   const handleConnect = async () => {
     setConnecting(true);
     try {
-      // URL de autorização OAuth2 do Google
-      const redirectUri = 'https://appmendes.netlify.app';
-      const authUrl =
-        `https://accounts.google.com/o/oauth2/v2/auth` +
-        `?client_id=${GOOGLE_DRIVE_CONFIG.CLIENT_ID}` +
-        `&redirect_uri=${encodeURIComponent(redirectUri)}` +
-        `&response_type=token` +
-        `&scope=${encodeURIComponent(GOOGLE_DRIVE_CONFIG.SCOPES.join(' '))}` +
-        `&prompt=select_account`;
-
-      const result = await WebBrowser.openAuthSessionAsync(authUrl, redirectUri);
-
-      if (result.type === 'success' && result.url) {
-        // Extrair access_token da URL de retorno
-        const params = new URLSearchParams(result.url.split('#')[1]);
-        const token = params.get('access_token');
-
-        if (token) {
-          await SecureStore.setItemAsync(STORAGE_KEY, token);
-          setDriveAccessToken(token);
-          setConnected(true);
-          loadStats();
-          Alert.alert('✅ Conectado!', 'Google Drive vinculado com sucesso.');
-        }
-      }
+      const token = await startGoogleAuth();
+      setConnected(true);
+      loadStats();
+      Alert.alert('✅ Conectado!', 'Google Drive vinculado com sucesso!\n\nAgora crie a estrutura de pastas clicando no botão abaixo.');
     } catch (e: any) {
-      Alert.alert('Erro', 'Não foi possível conectar. Tente novamente.\n\n' + e.message);
+      Alert.alert('Erro ao conectar', e.message || 'Tente novamente.');
     } finally {
       setConnecting(false);
     }
@@ -93,11 +177,9 @@ export default function GoogleDriveScreen({ navigation }: any) {
       [
         { text: 'Cancelar', style: 'cancel' },
         {
-          text: 'Desconectar',
-          style: 'destructive',
-          onPress: async () => {
-            await SecureStore.deleteItemAsync(STORAGE_KEY);
-            setDriveAccessToken('');
+          text: 'Desconectar', style: 'destructive',
+          onPress: () => {
+            clearToken();
             setConnected(false);
             setStats(null);
           },
@@ -109,11 +191,10 @@ export default function GoogleDriveScreen({ navigation }: any) {
   const handleCreateFolders = async () => {
     setCreatingFolders(true);
     try {
-      const folderId = await ensureRootFolder();
-      setRootFolderId(folderId);
+      await ensureRootFolder();
       Alert.alert(
-        '✅ Estrutura criada!',
-        'As pastas foram criadas no Google Drive:\n\n' +
+        '✅ Pastas criadas!',
+        'Estrutura criada no Google Drive:\n\n' +
         '📁 Dra. Caroline Mendes — Odontologia\n' +
         '  └── 📁 Pacientes\n' +
         '  └── 📁 Relatorios\n' +
@@ -126,10 +207,6 @@ export default function GoogleDriveScreen({ navigation }: any) {
     } finally {
       setCreatingFolders(false);
     }
-  };
-
-  const openDrive = () => {
-    Linking.openURL('https://drive.google.com');
   };
 
   if (loading) {
@@ -153,7 +230,7 @@ export default function GoogleDriveScreen({ navigation }: any) {
 
       <ScrollView contentContainerStyle={styles.content}>
 
-        {/* Status da conexão */}
+        {/* Status */}
         <View style={[styles.statusCard, { borderColor: connected ? Colors.primary : Colors.border }]}>
           <View style={[styles.statusDot, { backgroundColor: connected ? Colors.primary : Colors.textMuted }]} />
           <View style={{ flex: 1 }}>
@@ -163,12 +240,12 @@ export default function GoogleDriveScreen({ navigation }: any) {
             <Text style={styles.statusDesc}>
               {connected
                 ? 'Imagens e PDFs serão salvos automaticamente no seu Drive'
-                : 'Conecte para salvar raio-X, fotos e documentos nos seus 500 GB'}
+                : 'Conecte para usar seus 500 GB para raio-X e documentos'}
             </Text>
           </View>
         </View>
 
-        {/* Estatísticas de armazenamento */}
+        {/* Estatísticas */}
         {connected && stats && (
           <Card style={styles.statsCard}>
             <Text style={styles.statsTitle}>💾 Seu armazenamento</Text>
@@ -179,13 +256,6 @@ export default function GoogleDriveScreen({ navigation }: any) {
               <Text style={styles.statsUsed}>{stats.used} usados</Text>
               <Text style={styles.statsTotal}>{stats.total} total</Text>
             </View>
-            <Text style={styles.statsFree}>
-              {stats.percentUsed < 5
-                ? `🟢 Praticamente vazio — muito espaço disponível`
-                : stats.percentUsed < 50
-                ? `🟡 ${100 - stats.percentUsed}% livre`
-                : `🔴 ${100 - stats.percentUsed}% restante`}
-            </Text>
           </Card>
         )}
 
@@ -193,10 +263,9 @@ export default function GoogleDriveScreen({ navigation }: any) {
         <Text style={styles.sectionTitle}>Como funciona</Text>
         <Card style={styles.howCard}>
           {[
-            { emoji: '📸', title: 'Raio-X e fotos', desc: 'Ao tirar ou importar uma imagem no app, ela vai direto para a pasta do paciente no Drive' },
-            { emoji: '📄', title: 'PDFs gerados', desc: 'Anamneses, orçamentos e receitas assinadas são salvos automaticamente no Drive' },
+            { emoji: '📸', title: 'Raio-X e fotos', desc: 'Ao adicionar imagem no prontuário, vai direto para a pasta do paciente no Drive' },
+            { emoji: '📄', title: 'PDFs gerados', desc: 'Anamneses, orçamentos e receitas assinadas são salvos automaticamente' },
             { emoji: '🗂️', title: 'Organizado por paciente', desc: 'Cada paciente tem sua própria pasta com subpastas por tipo de arquivo' },
-            { emoji: '🔗', title: 'Links no prontuário', desc: 'O app guarda apenas o link do arquivo — os dados clínicos ficam no banco (Supabase)' },
             { emoji: '📱', title: 'Acesso universal', desc: 'Abra os arquivos pelo Google Drive no celular, tablet ou computador' },
           ].map((item, i) => (
             <View key={i} style={[styles.howRow, i > 0 && styles.howRowBorder]}>
@@ -210,26 +279,20 @@ export default function GoogleDriveScreen({ navigation }: any) {
         </Card>
 
         {/* Estrutura de pastas */}
-        <Text style={styles.sectionTitle}>Estrutura de pastas no Drive</Text>
+        <Text style={styles.sectionTitle}>Estrutura de pastas</Text>
         <Card style={styles.folderCard}>
           <Text style={styles.folderTree}>
             {'📁 Dra. Caroline Mendes — Odontologia\n'}
             {'├── 📁 Pacientes\n'}
             {'│   └── 📁 SILVA, Maria (P001)\n'}
-            {'│       ├── 📁 Fotos\n'}
             {'│       ├── 📁 Raio-X\n'}
             {'│       ├── 📁 Panoramica\n'}
             {'│       ├── 📁 Fotos Clinicas\n'}
             {'│       ├── 📁 Anamnese\n'}
             {'│       ├── 📁 Orcamentos\n'}
-            {'│       ├── 📁 Receitas\n'}
-            {'│       └── 📁 Documentos\n'}
-            {'├── 📁 Relatorios\n'}
-            {'│   ├── 📁 2025\n'}
-            {'│   └── 📁 2026\n'}
-            {'├── 📁 Financeiro\n'}
-            {'│   └── 📁 2025\n'}
-            {'└── 📁 Clinica'}
+            {'│       └── 📁 Receitas\n'}
+            {'├── 📁 Relatorios/2025\n'}
+            {'└── 📁 Financeiro/2025'}
           </Text>
         </Card>
 
@@ -238,55 +301,36 @@ export default function GoogleDriveScreen({ navigation }: any) {
           {!connected ? (
             <>
               <Button
-                label={connecting ? 'Conectando...' : '🔗 Conectar Google Drive'}
+                label={connecting ? 'Abrindo login Google...' : '🔗 Conectar Google Drive'}
                 onPress={handleConnect}
                 loading={connecting}
                 fullWidth size="lg"
               />
               <Text style={styles.authNote}>
-                Você será redirecionado para fazer login com sua conta Google. O app terá acesso apenas aos arquivos que ele mesmo criar.
+                Abre um popup de login do Google. Se o popup não abrir, verifique se o navegador não está bloqueando popups para este site.
               </Text>
             </>
           ) : (
             <>
               <Button
-                label={creatingFolders ? 'Criando pastas...' : '📁 Criar estrutura de pastas agora'}
+                label={creatingFolders ? 'Criando pastas...' : '📁 Criar estrutura de pastas'}
                 onPress={handleCreateFolders}
                 loading={creatingFolders}
                 fullWidth size="lg"
               />
               <Button
                 label="🌐 Abrir Google Drive"
-                onPress={openDrive}
-                variant="secondary"
-                fullWidth
+                onPress={() => Linking.openURL('https://drive.google.com')}
+                variant="secondary" fullWidth
               />
               <Button
                 label="Desconectar"
                 onPress={handleDisconnect}
-                variant="ghost"
-                fullWidth
+                variant="ghost" fullWidth
               />
             </>
           )}
         </View>
-
-        {/* Instrução de configuração */}
-        {!connected && (
-          <View style={styles.setupNote}>
-            <Text style={styles.setupNoteTitle}>⚙️ Antes de conectar</Text>
-            <Text style={styles.setupNoteText}>
-              É necessário configurar o Google Cloud Console uma única vez.{'\n'}
-              O README do projeto tem o passo a passo completo.{'\n\n'}
-              Resumo:{'\n'}
-              1. Acesse console.cloud.google.com{'\n'}
-              2. Crie um projeto "Dental App"{'\n'}
-              3. Ative a Google Drive API{'\n'}
-              4. Crie credencial OAuth 2.0 (tipo: iOS){'\n'}
-              5. Cole o Client ID em googleDriveService.ts
-            </Text>
-          </View>
-        )}
 
       </ScrollView>
     </View>
@@ -310,18 +354,11 @@ const styles = StyleSheet.create({
 
   statsCard: { marginBottom: Spacing.lg, gap: Spacing.sm },
   statsTitle: { fontSize: Typography.base, fontWeight: Typography.bold, color: Colors.textPrimary },
-  statsBar: {
-    height: 10, backgroundColor: Colors.divider,
-    borderRadius: Radius.full, overflow: 'hidden',
-  },
-  statsBarFill: {
-    height: '100%', backgroundColor: Colors.primary,
-    borderRadius: Radius.full, minWidth: 4,
-  },
+  statsBar: { height: 10, backgroundColor: Colors.divider, borderRadius: Radius.full, overflow: 'hidden' },
+  statsBarFill: { height: '100%', backgroundColor: Colors.primary, borderRadius: Radius.full, minWidth: 4 },
   statsRow: { flexDirection: 'row', justifyContent: 'space-between' },
   statsUsed: { fontSize: Typography.xs, color: Colors.textSecondary },
   statsTotal: { fontSize: Typography.xs, color: Colors.textMuted },
-  statsFree: { fontSize: Typography.xs, color: Colors.primary, fontWeight: Typography.semibold },
 
   sectionTitle: {
     fontSize: Typography.sm, fontWeight: Typography.bold,
@@ -337,26 +374,11 @@ const styles = StyleSheet.create({
   howDesc: { fontSize: Typography.xs, color: Colors.textSecondary, marginTop: 3, lineHeight: 18 },
 
   folderCard: { marginBottom: Spacing.lg, backgroundColor: '#1E1E1E' },
-  folderTree: {
-    fontFamily: 'monospace', fontSize: 12,
-    color: '#A8E6A3', lineHeight: 20,
-  },
+  folderTree: { fontFamily: 'monospace', fontSize: 12, color: '#A8E6A3', lineHeight: 20 },
 
   actions: { gap: Spacing.sm, marginBottom: Spacing.lg },
   authNote: {
     fontSize: Typography.xs, color: Colors.textMuted,
     textAlign: 'center', lineHeight: 18, paddingHorizontal: Spacing.md,
-  },
-
-  setupNote: {
-    backgroundColor: Colors.accentFade, borderRadius: Radius.lg,
-    padding: Spacing.base, borderWidth: 1, borderColor: Colors.accent + '40',
-  },
-  setupNoteTitle: {
-    fontSize: Typography.base, fontWeight: Typography.bold,
-    color: Colors.accent, marginBottom: Spacing.sm,
-  },
-  setupNoteText: {
-    fontSize: Typography.sm, color: Colors.textSecondary, lineHeight: 22,
   },
 });
