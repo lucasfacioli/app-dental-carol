@@ -1,0 +1,46 @@
+{
+  "expo": {
+    "name": "Dra. Caroline Mendes",
+    "slug": "dental-app",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "icon": "./assets/logo.png",
+    "userInterfaceStyle": "light",
+    "splash": {
+      "image": "./assets/logo.png",
+      "resizeMode": "contain",
+      "backgroundColor": "#FAF8F4"
+    },
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "com.caroline.dentalapp",
+      "infoPlist": {
+        "NSCameraUsageDescription": "Para fotografar pacientes e documentos clínicos.",
+        "NSPhotoLibraryUsageDescription": "Para importar raio-x e imagens dos pacientes.",
+        "NSFaceIDUsageDescription": "Para login rápido e seguro com Face ID."
+      }
+    },
+    "android": {
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/logo.png",
+        "backgroundColor": "#FAF8F4"
+      },
+      "package": "com.caroline.dentalapp"
+    },
+    "web": {
+      "favicon": "./assets/logo.png",
+      "bundler": "metro",
+      "name": "Dra. Caroline Mendes - Odontologia"
+    },
+    "plugins": [
+      "expo-secure-store",
+      [
+        "expo-local-authentication",
+        {
+          "faceIDPermission": "Permite login com Face ID."
+        }
+      ]
+    ],
+    "scheme": "dental-app"
+  }
+}
